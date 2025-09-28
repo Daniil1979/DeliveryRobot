@@ -6,6 +6,8 @@ import java.util.concurrent.TimeUnit;
 public class Main {
 
     public static final Map<Integer, Integer> sizeToFreq = new HashMap<>();
+    private static final Object lock = new Object();
+    private static volatile Integer lastLeaderKey = null;
 
     public static String generateRoute(String letters, int length) {
         Random random = new Random();
@@ -18,6 +20,41 @@ public class Main {
 
     public static void main(String[] args) throws InterruptedException {
         int totalThreads = 1000;
+
+        Thread loggerThread = new Thread(() -> {
+            while (!Thread.interrupted()) {
+                synchronized (lock) {
+                    try {
+                        lock.wait();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+
+                Map.Entry<Integer, Integer> maxEntry;
+                synchronized (sizeToFreq) {
+                    maxEntry = null;
+                    for (Map.Entry<Integer, Integer> entry : sizeToFreq.entrySet()) {
+                        if (maxEntry == null || entry.getValue() > maxEntry.getValue()) {
+                            maxEntry = entry;
+                        }
+                    }
+                }
+
+                if (maxEntry != null) {
+                    Integer currentKey = maxEntry.getKey();
+                    if (!currentKey.equals(lastLeaderKey)) {
+                        System.out.println("Новый лидер: " + currentKey +
+                                " (встретился " + maxEntry.getValue() + " раз)");
+                        lastLeaderKey = currentKey;
+                    }
+                }
+            }
+        });
+
+        loggerThread.start();
+
         ExecutorService executor = Executors.newFixedThreadPool(totalThreads);
 
         for (int i = 0; i < totalThreads; i++) {
@@ -28,16 +65,29 @@ public class Main {
                 synchronized (sizeToFreq) {
                     sizeToFreq.put(countR, sizeToFreq.getOrDefault(countR, 0) + 1);
                 }
+
+                synchronized (lock) {
+                    lock.notify();
+                }
             });
         }
 
         executor.shutdown();
-        executor.awaitTermination(10, TimeUnit.SECONDS);
+        boolean finished = executor.awaitTermination(10, TimeUnit.SECONDS);
+        if (!finished) {
+            executor.shutdownNow();
+        }
 
-        Map.Entry<Integer, Integer> mostFrequent = null;
-        for (Map.Entry<Integer, Integer> entry : sizeToFreq.entrySet()) {
-            if (mostFrequent == null || entry.getValue() > mostFrequent.getValue()) {
-                mostFrequent = entry;
+        loggerThread.interrupt();
+        loggerThread.join(1000);
+
+        Map.Entry<Integer, Integer> mostFrequent;
+        synchronized (sizeToFreq) {
+            mostFrequent = null;
+            for (Map.Entry<Integer, Integer> entry : sizeToFreq.entrySet()) {
+                if (mostFrequent == null || entry.getValue() > mostFrequent.getValue()) {
+                    mostFrequent = entry;
+                }
             }
         }
 
@@ -45,13 +95,13 @@ public class Main {
             System.out.println("Самое частое количество повторений " + mostFrequent.getKey() +
                     " (встретилось " + mostFrequent.getValue() + " раз)");
             System.out.println("Другие размеры:");
-            for (Map.Entry<Integer, Integer> entry : sizeToFreq.entrySet()) {
-                if (!entry.equals(mostFrequent)) {
-                    System.out.println("- " + entry.getKey() + " (" + entry.getValue() + " раз)");
+            synchronized (sizeToFreq) {
+                for (Map.Entry<Integer, Integer> entry : sizeToFreq.entrySet()) {
+                    if (!entry.equals(mostFrequent)) {
+                        System.out.println("- " + entry.getKey() + " (" + entry.getValue() + " раз)");
+                    }
                 }
             }
-        } else {
-            System.out.println("Нет данных.");
         }
     }
 }
